@@ -6,15 +6,13 @@ export class TokenHighlighter {
   private shadow: ShadowRoot | null = null;
   private raf = 0;
   private obs: MutationObserver | null = null;
-  private onResize = () => this.schedule();
+  private onResize = () => this.invalidateStyles();
   private onScroll = () => this.schedule();
   private onInput = () => this.schedule();
   private onKeyup = () => this.schedule();
   private lastText = '';
   private lastRect: { l: number; t: number; w: number; h: number } | null = null;
-  private cachedFont = '';
-  private cachedLineHeight = '';
-  private cachedPadding = '';
+  private cachedStyle: { font: string; lineHeight: string; padding: string; whiteSpace: string } | null = null;
 
   constructor(target: HTMLElement) {
     this.target = target;
@@ -45,14 +43,14 @@ export class TokenHighlighter {
     this.overlay = o;
     document.body.appendChild(o);
 
-    this.obs = new MutationObserver(() => this.schedule());
+    this.obs = new MutationObserver(() => this.invalidateStyles());
     this.obs.observe(this.target, { attributes: true, attributeFilter: ['style', 'class'] });
 
     window.addEventListener('resize', this.onResize);
     this.target.addEventListener('scroll', this.onScroll as EventListener, { passive: true } as AddEventListenerOptions);
     this.target.addEventListener('input', this.onInput);
     this.target.addEventListener('keyup', this.onKeyup);
-    this.schedule();
+    this.invalidateStyles();
   }
 
   unmount() {
@@ -74,9 +72,26 @@ export class TokenHighlighter {
     return this.target;
   }
 
+  private invalidateStyles() {
+    this.cachedStyle = null;
+    this.schedule();
+  }
+
   private schedule() {
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(() => this.render());
+  }
+
+  private getStyles() {
+    if (this.cachedStyle) return this.cachedStyle;
+    const cs = getComputedStyle(this.target);
+    this.cachedStyle = {
+      font: cs.font,
+      lineHeight: cs.lineHeight,
+      padding: cs.padding,
+      whiteSpace: cs.whiteSpace || 'pre-wrap',
+    };
+    return this.cachedStyle;
   }
 
   private readText(): string {
@@ -103,19 +118,19 @@ export class TokenHighlighter {
       this.lastRect = { l, t, w, h };
     }
 
-    const cs = getComputedStyle(this.target);
+    const cs = this.getStyles();
     const wrap = this.shadow.querySelector('.wrap') as HTMLDivElement;
-    const font = cs.font;
-    const lh = cs.lineHeight;
-    const pad = cs.padding;
-    if (this.cachedFont !== font) { wrap.style.font = font; this.cachedFont = font; }
-    if (this.cachedLineHeight !== lh) { wrap.style.lineHeight = lh; this.cachedLineHeight = lh; }
-    if (this.cachedPadding !== pad) { wrap.style.padding = pad; this.cachedPadding = pad; }
+
+    // Apply styles directly (they are cached)
+    // We can rely on the fact that if cachedStyle matches what we set last time, we don't need to update DOM?
+    // But for simplicity, we just set them. Assignments are cheap.
+    wrap.style.font = cs.font;
+    wrap.style.lineHeight = cs.lineHeight;
+    wrap.style.padding = cs.padding;
+    wrap.style.whiteSpace = cs.whiteSpace;
+
     wrap.style.margin = '0';
-    // Only show chip backgrounds; let the underlying input render the text
     wrap.style.color = 'transparent';
-    // no text-shadow to avoid doubled text
-    wrap.style.whiteSpace = cs.whiteSpace || 'pre-wrap';
     wrap.style.overflow = 'hidden';
 
     // Build highlighted HTML
@@ -129,18 +144,27 @@ export class TokenHighlighter {
   }
 
   private highlightHtml(text: string): string {
-    // Escape HTML first
-    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    // Split on whitespace to keep it simple for POC
-    // Use extractAliases to know which aliases are valid pattern-wise; we do not validate existence here
-    const tokens = extractAliases(text);
-    if (tokens.length === 0 && !/!![a-z0-9-_]{2,24}/.test(text)) return esc(text);
-    // Temporarily protect escaped tokens so they are not highlighted
-    let out = esc(text).replace(/(^|\s)!!([a-z0-9-_]{2,24})\b/g, (_m, p1, a) => `${p1}§§ESC${a}§`);
-    // Wrap !alias in chip spans
-    out = out.replace(/(^|\s)!([a-z0-9-_]{2,24})\b/g, (_m, p1, a) => `${p1}<span class="chip">!${a}</span>`);
-    // Restore escaped tokens as plain !alias
-    out = out.replace(/§§ESC([a-z0-9-_]{2,24})§/g, (_m, a) => `!${a}`);
-    return out;
+    // Single pass replacement
+    return text.replace(/([&<>])|(?:^|\s)(!![a-z0-9-_]{2,24}\b)|(?:^|\s)(![a-z0-9-_]{2,24}\b)/g,
+      (match, char, escAlias, alias) => {
+        if (char) {
+          if (char === '&') return '&amp;';
+          if (char === '<') return '&lt;';
+          if (char === '>') return '&gt;';
+        }
+
+        if (escAlias) {
+            return match.replace('!!', '!');
+        }
+
+        if (alias) {
+          const trimmed = match.trim();
+          const space = match.substring(0, match.length - trimmed.length);
+          return `${space}<span class="chip">${trimmed}</span>`;
+        }
+
+        return match;
+      }
+    );
   }
 }

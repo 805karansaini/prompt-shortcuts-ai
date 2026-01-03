@@ -146,6 +146,16 @@ function init() {
   // Re-scan when DOM changes
   const doRescan = () => {
     lastRescan = performance.now();
+
+    // Optimization: check if current highlighter target is still valid and focused
+    if (highlighter && document.contains(highlighter.getTarget())) {
+      const active = document.activeElement;
+      if (active === highlighter.getTarget()) {
+        // We are good, no need to expensive findPrimaryEditable
+        return;
+      }
+    }
+
     const editable = findPrimaryEditable();
     if (editable) {
       attachInterceptors(editable);
@@ -163,9 +173,16 @@ function init() {
     const run = () => {
       rescanPending = false;
       const now = performance.now();
-      if (now - lastRescan < RESCAN_MIN_INTERVAL) {
+
+      // Dynamic interval: if we have a focused highlighter, scan less frequently
+      let interval = RESCAN_MIN_INTERVAL;
+      if (highlighter && document.activeElement === highlighter.getTarget()) {
+        interval = 500; // Slow down scan when we are happy
+      }
+
+      if (now - lastRescan < interval) {
         // Defer to respect min interval
-        rescanTimer = window.setTimeout(doRescan, RESCAN_MIN_INTERVAL - (now - lastRescan));
+        rescanTimer = window.setTimeout(doRescan, interval - (now - lastRescan));
       } else {
         doRescan();
       }
@@ -182,6 +199,21 @@ function init() {
     scheduleRescan();
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
+
+  // Listen for focusin to immediately switch to new inputs without waiting for MutationObserver
+  window.addEventListener('focusin', (e) => {
+    const target = e.target as HTMLElement;
+    if (isEditable(target)) {
+      attachInterceptors(target);
+      if (!highlighter || highlighter.getTarget() !== target) {
+        highlighter?.unmount?.();
+        highlighter = new TokenHighlighter(target);
+        highlighter.mount();
+      }
+      // Also trigger a rescan to ensure everything is consistent, but it will see we are matched
+      scheduleRescan();
+    }
+  }, true);
 }
 
 init();
